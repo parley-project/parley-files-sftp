@@ -12,6 +12,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import us.bringardner.parley.files.ConnectionSettings;
+import us.bringardner.parley.logging.testing.ErrorsExpected;
 
 /**
  * The buffer size is for programmers: a per-connection value (the connect property
@@ -93,6 +94,7 @@ public class SftpBufferSizeTest {
 		assertEquals(512 * 1024, g.getBufferSize());
 	}
 
+	@ErrorsExpected
 	@Test
 	void anEmptyOrBadValueKeepsTheDefaultAndDoesNotThrow() {
 		SftpFileSourceFactory f = new SftpFileSourceFactory();

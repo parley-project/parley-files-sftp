@@ -32,6 +32,7 @@ import us.bringardner.parley.files.ISeekableInputStream;
 import us.bringardner.parley.files.sftp.spi.SftpAttributes;
 import us.bringardner.parley.files.sftp.spi.SftpChannel;
 import us.bringardner.parley.files.sftp.spi.SftpEntry;
+import us.bringardner.parley.logging.testing.ErrorsExpected;
 
 /**
  * Batch 17: a time limit that holds for JSch commands, fewer round trips,
@@ -279,6 +280,7 @@ public class SftpBatch17Test {
 	 * keepalives. MINA's keepalives used to expect no reply, so it stayed
 	 * "connected".
 	 */
+	@ErrorsExpected
 	@ParameterizedTest
 	@MethodSource("us.bringardner.parley.files.sftp.TestServer#providers")
 	void silentConnectionIsDropped(String impl) throws Exception {

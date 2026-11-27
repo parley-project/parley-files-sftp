@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import us.bringardner.parley.files.FileSource;
 import us.bringardner.parley.files.IRandomAccessStream;
 import us.bringardner.parley.files.sftp.spi.SftpChannel;
+import us.bringardner.parley.logging.testing.ErrorsExpected;
 
 /**
  * One test per bug fixed in the SFTP review (batches 1 to 5), so none of
@@ -432,6 +433,7 @@ public class SftpRegressionTest {
 	}
 
 	/** Any host key was accepted; with checking on, an unknown server must be refused. */
+	@ErrorsExpected
 	@ParameterizedTest
 	@MethodSource("us.bringardner.parley.files.sftp.TestServer#providers")
 	void strictHostKeyCheckingRefusesUnknownServers(String impl) throws IOException {

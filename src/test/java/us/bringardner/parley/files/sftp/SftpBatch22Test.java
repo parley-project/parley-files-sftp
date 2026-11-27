@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import us.bringardner.parley.files.FileSource;
 import us.bringardner.parley.files.IRandomAccessStream;
+import us.bringardner.parley.logging.testing.ErrorsExpected;
 
 /**
  * Batch 22: strictHostKeyChecking defaults to "yes", so a factory connects
@@ -63,6 +64,7 @@ public class SftpBatch22Test {
 	}
 
 	/** With nothing set, a server whose key isn't known is refused (it used to be accepted). */
+	@ErrorsExpected
 	@ParameterizedTest
 	@MethodSource("us.bringardner.parley.files.sftp.TestServer#providers")
 	void unknownServerIsRefusedByDefault(String impl) throws IOException {
@@ -81,6 +83,7 @@ public class SftpBatch22Test {
 	}
 
 	/** A known_hosts entry with a different key for this server is refused too. */
+	@ErrorsExpected
 	@ParameterizedTest
 	@MethodSource("us.bringardner.parley.files.sftp.TestServer#providers")
 	void changedKeyIsRefused(String impl) throws IOException {
