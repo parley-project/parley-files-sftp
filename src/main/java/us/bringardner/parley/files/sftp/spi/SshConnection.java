@@ -17,6 +17,28 @@ public interface SshConnection extends Closeable {
 	SftpChannel openSftp() throws IOException;
 
 	/**
+	 * Whether {@link #openSftp(String)} works with this library.
+	 *
+	 * @return false unless the library can run SFTP through a command
+	 */
+	default boolean canRunSftpCommand() {
+		return false;
+	}
+
+	/**
+	 * Opens a new SFTP channel on this connection by running a command on the server instead of
+	 * starting the server's sftp subsystem: the command is a program that speaks SFTP on its
+	 * standard input and output, such as sudo -n /usr/lib/openssh/sftp-server, so the files are
+	 * reached with that program's rights. Close the channel when done.
+	 *
+	 * @param command what the server runs; it must speak SFTP on standard input and output
+	 * @throws IOException if the library can't do this (see {@link #canRunSftpCommand()}) or the command can't start
+	 */
+	default SftpChannel openSftp(String command) throws IOException {
+		throw new IOException("This SSH library can't start SFTP with a command; use the parley library");
+	}
+
+	/**
 	 * Runs a command on the server (needs shell access) and waits for it.
 	 *
 	 * @param timeoutMs how long to wait for the command to finish

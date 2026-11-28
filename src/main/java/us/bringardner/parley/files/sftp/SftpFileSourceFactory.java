@@ -76,7 +76,7 @@ import us.bringardner.parley.core.util.Hex;
  * </ul>
  * See parley-files' README ("Locking") for the rules every file system keeps.
  */
-public class SftpFileSourceFactory extends FileSourceFactory {
+public class SftpFileSourceFactory extends FileSourceFactory implements ElevatableFileSourceFactory {
 
 
 	/**
@@ -159,6 +159,20 @@ public class SftpFileSourceFactory extends FileSourceFactory {
 	 * setSafeOverwrite for what changes.
 	 */
 	public static final String PROP_SAFE_OVERWRITE = "safeOverwrite";
+	/**
+	 * Lets the shell's sudo (fsh) reach files on this server with the rights of another user. "true"
+	 * (or yes or on) uses {@link #DEFAULT_ELEVATE_COMMAND}; any other text is the command the server
+	 * runs, a program that speaks SFTP on its standard input and output; empty, "false", "no" or "off"
+	 * (the default) does not allow it. See {@link #elevated()}.
+	 */
+	public static final String PROP_ELEVATE = "elevate";
+	/**
+	 * What PROP_ELEVATE "true" runs: sudo without a password prompt, then the first sftp-server found where
+	 * OpenSSH puts it (Debian and Ubuntu, Red Hat and Fedora, Arch, the BSDs).
+	 */
+	public static final String DEFAULT_ELEVATE_COMMAND = "sudo -n sh -c 'for f in /usr/lib/openssh/sftp-server "
+			+"/usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server; do "
+			+"[ -x \"$f\" ] && exec \"$f\"; done; echo \"sftp-server not found\" >&2; exit 127'";
 
 	/**
 	 * This code was taken from sun.nio.fs.UnixFileModeAttribute
@@ -248,6 +262,14 @@ public class SftpFileSourceFactory extends FileSourceFactory {
 	private int maxChannels = DEFAULT_MAX_CHANNELS;
 	private long channelWaitTimeout = DEFAULT_CHANNEL_WAIT_TIMEOUT;
 	private volatile boolean safeOverwrite;
+	/** The command that starts SFTP with another user's rights, or null: not allowed (see PROP_ELEVATE). */
+	private volatile String elevate;
+	/** The factory sudo uses, made by elevated(); not serialized. */
+	private transient SftpFileSourceFactory elevatedFactory;
+	/** On an elevated factory: the connection it runs its command over (the one of the factory it was made by). */
+	private transient SharedSession elevatedOver;
+	/** On an elevated factory: the command. */
+	private transient String elevatedCommand;
 
 	/**
 	 * Holds the shared connection a factory has a reference to, apart from
@@ -500,6 +522,105 @@ public class SftpFileSourceFactory extends FileSourceFactory {
 	 */
 	public void setSafeOverwrite(boolean safeOverwrite) {
 		this.safeOverwrite = safeOverwrite;
+	}
+
+	/**
+	 * The command that starts SFTP with another user's rights (see {@link #PROP_ELEVATE}), or null
+	 * when that is not allowed on this connection.
+	 */
+	public String getElevate() {
+		return elevate;
+	}
+
+	/**
+	 * Allows (or not) reaching this server's files with another user's rights: see {@link #PROP_ELEVATE}
+	 * for the values. Null, empty, "false", "no" and "off" turn it off. Takes effect for the next
+	 * {@link #elevated()}; an elevated factory already made keeps the command it was made with.
+	 */
+	public void setElevate(String value) {
+		String v = value == null ? "" : value.trim();
+		if( v.isEmpty() || v.equalsIgnoreCase("false") || v.equalsIgnoreCase("no") || v.equalsIgnoreCase("off")) {
+			elevate = null;
+		} else if( v.equalsIgnoreCase("true") || v.equalsIgnoreCase("yes") || v.equalsIgnoreCase("on")) {
+			elevate = DEFAULT_ELEVATE_COMMAND;
+		} else {
+			elevate = v;
+		}
+	}
+
+	/** Whether {@link #elevated()} can be used: the connection setting {@link #PROP_ELEVATE} allows it. */
+	@Override
+	public boolean isElevationAllowed() {
+		return elevate != null;
+	}
+
+	/**
+	 * A factory for the same server whose files are reached through the elevate command (see
+	 * {@link #PROP_ELEVATE}), as the user that command runs as. It uses this factory's SSH
+	 * connection (no second login, no password asked again) and opens its own SFTP channels, so
+	 * nothing about this factory changes. It is made the first time and kept; it needs no
+	 * disConnect(): it goes with this connection (and disConnect() on this factory closes its channels).
+	 *
+	 * @throws IOException if the setting does not allow it, the SSH library can't start SFTP with
+	 *         a command, or the command can't start (sudo asks for a password, no sftp-server)
+	 */
+	@Override
+	public synchronized SftpFileSourceFactory elevated() throws IOException {
+		String command = elevate;
+		if( command == null ) {
+			throw new IOException("sudo is not allowed on "+getUser()+"@"+getHost()+":"+getPort()+": set "+PROP_ELEVATE+" in its connection settings");
+		}
+		SharedSession base = session();
+		SftpFileSourceFactory f = elevatedFactory;
+		if( f != null && f.elevatedOver == base && command.equals(f.elevatedCommand) && f.isConnected()) {
+			return f;
+		}
+		if( f != null ) {
+			f.disConnect();
+			elevatedFactory = null;
+		}
+		if( !base.connection.canRunSftpCommand()) {
+			throw new IOException("sudo needs an SSH library that can start SFTP with a command, and "+getEffectiveImplementation()
+					+" can't: use the parley library (set "+PROP_IMPLEMENTATION+"=parley)");
+		}
+		f = (SftpFileSourceFactory) createThreadSafeCopy();
+		f.elevate = null;
+		f.elevatedOver = base;
+		f.elevatedCommand = command;
+		f.connect();
+		elevatedFactory = f;
+		return f;
+	}
+
+	/** Runs SFTP on another connection's SSH connection, by a command; closing it leaves that connection open. */
+	private static final class ElevatedConnection implements SshConnection {
+		private final SshConnection base;
+		private final String command;
+
+		ElevatedConnection(SshConnection base, String command) {
+			this.base = base;
+			this.command = command;
+		}
+
+		@Override
+		public boolean isConnected() {
+			return base.isConnected();
+		}
+
+		@Override
+		public SftpChannel openSftp() throws IOException {
+			return base.openSftp(command);
+		}
+
+		@Override
+		public ExecResult exec(String cmd, long timeoutMs) throws IOException {
+			return base.exec(cmd, timeoutMs);
+		}
+
+		@Override
+		public void close() {
+			// (the connection belongs to the factory this one was made by)
+		}
 	}
 
 	public int getServerAliveInterval() {
@@ -790,7 +911,9 @@ public class SftpFileSourceFactory extends FileSourceFactory {
 		}
 		// no connection yet, or ours has died: drop it and get a live one
 		releaseSession(link);
-		SharedSession s = acquireSession();
+		SharedSession s = elevatedOver != null
+				? new SharedSession(getSessionKey()+"#elevated", new ElevatedConnection(elevatedOver.connection, elevatedCommand), maxChannels, channelWaitTimeout)
+				: acquireSession();
 		try {
 			// Check that SFTP works now, not on first use; the channel stays
 			// in the pool for that first use.
@@ -1030,12 +1153,24 @@ public class SftpFileSourceFactory extends FileSourceFactory {
 					.withDefault(us.bringardner.parley.core.util.Durations.format(DEFAULT_CHANNEL_WAIT_TIMEOUT)),
 				ConnectionSetting.bool(PROP_SAFE_OVERWRITE, "Write through a temporary file").asAdvanced()
 					.withDescription("A failed write then leaves the old file as it was"),
+				ConnectionSetting.text(PROP_ELEVATE, "Allow sudo").asAdvanced().withDefault("")
+					.withDescription("true lets fsh's sudo reach files as root (sudo -n sftp-server on the server, which needs"
+							+" passwordless sudo and the parley SSH library); or the command to run; empty: not allowed"),
 				ConnectionSetting.hidden(PROP_SESSION_KEY));
 	}
 
 	@Override
 	protected synchronized void disConnectImpl() {
 		// safe to call twice: the second call finds link.session == null
+		SftpFileSourceFactory e = elevatedFactory;
+		elevatedFactory = null;
+		if( e != null ) {
+			try {
+				e.disConnect();
+			} catch (IOException | RuntimeException x) {
+				logDebug("Closing the elevated connection: "+x);
+			}
+		}
 		releaseSession(link);
 	}
 
@@ -1063,6 +1198,10 @@ public class SftpFileSourceFactory extends FileSourceFactory {
 		ret.maxChannels = maxChannels;
 		ret.channelWaitTimeout = channelWaitTimeout;
 		ret.safeOverwrite = safeOverwrite;
+		ret.elevate = elevate;
+		// (a copy of an elevated factory stays elevated: it must not log in without the rights)
+		ret.elevatedOver = elevatedOver;
+		ret.elevatedCommand = elevatedCommand;
 
 		return ret;
 	}
@@ -1116,6 +1255,7 @@ public class SftpFileSourceFactory extends FileSourceFactory {
 		ret.setProperty(PROP_MAX_CHANNELS, ""+maxChannels);
 		ret.setProperty(PROP_CHANNEL_WAIT_TIMEOUT, us.bringardner.parley.core.util.Durations.format(Math.max(0, channelWaitTimeout)));
 		ret.setProperty(PROP_SAFE_OVERWRITE, ""+safeOverwrite);
+		ret.setProperty(PROP_ELEVATE, elevate == null ? "" : elevate.equals(DEFAULT_ELEVATE_COMMAND) ? "true" : elevate);
 		if( chunkSizeExplicit ) {
 			ret.setProperty(PROP_BUFFER_SIZE, ""+chunkSize);
 		}
@@ -1230,6 +1370,9 @@ public class SftpFileSourceFactory extends FileSourceFactory {
 		String safe = p.getProperty(PROP_SAFE_OVERWRITE);
 		if( safe != null && !safe.trim().isEmpty()) {
 			setSafeOverwrite(Boolean.parseBoolean(safe.trim()));
+		}
+		if( p.getProperty(PROP_ELEVATE) != null ) {
+			setElevate(p.getProperty(PROP_ELEVATE));
 		}
 		String buffer = p.getProperty(PROP_BUFFER_SIZE);
 		if( buffer != null && !buffer.trim().isEmpty()) {
