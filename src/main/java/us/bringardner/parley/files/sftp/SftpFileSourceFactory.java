@@ -1610,6 +1610,33 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 
 	/** User name for a uid, if a listing has shown it; otherwise null. */
 	/**
+	 * The number the server gives a user or group name: the name itself if it is a number, else its line of the
+	 * server's passwd or group file.
+	 *
+	 * @param file "/etc/passwd" or "/etc/group"
+	 * @param what "user" or "group", for the message
+	 * @throws IOException if the server has no such name
+	 */
+	int idOf(String file, String name, String what) throws IOException {
+		if( name != null && name.matches("[0-9]+")) {
+			return idAsInt(Long.parseLong(name));
+		}
+		FileSource list = createFileSource(file);
+		if( name != null && list.exists()) {
+			try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(list.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+				String line;
+				while( (line = in.readLine()) != null ) {
+					String[] cols = line.split(":", -1);
+					if( cols.length > 2 && cols[0].equals(name) && cols[2].matches("[0-9]+")) {
+						return idAsInt(Long.parseLong(cols[2]));
+					}
+				}
+			}
+		}
+		throw new IOException("invalid "+what+": '"+name+"'");
+	}
+
+	/**
 	 * A user or group id as parley-files' FileSourceUser keeps it (an int): the same 32 bits
 	 * SFTP sends, so ids above 2147483647 read as negative there.
 	 */

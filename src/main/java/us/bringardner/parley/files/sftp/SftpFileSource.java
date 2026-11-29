@@ -1871,7 +1871,8 @@ public class SftpFileSource extends BaseObject implements FileSource {
 	@Override
 	public boolean setGroup(GroupPrincipal group) throws IOException {
 		if (group instanceof FileSourceGroup) {
-			int gid =  ((FileSourceGroup) group).getId();
+			// (no number: the group is named, and the server says which number that is)
+			int gid = ((FileSourceGroup) group).getId() >= 0 ? ((FileSourceGroup) group).getId() : factory.idOf("/etc/group", group.getName(), "group");
 			SftpAttributes link = linkOwn();
 			if( link != null ) {
 				return setLinkOwnAttributes(link, null, (long) gid, null, null);
@@ -1886,7 +1887,8 @@ public class SftpFileSource extends BaseObject implements FileSource {
 	@Override
 	public boolean setOwner(UserPrincipal owner) throws IOException {
 		if (owner instanceof FileSourceUser) {
-			int uid = ((FileSourceUser) owner).getId();
+			// (no number: the user is named, and the server says which number that is)
+			int uid = ((FileSourceUser) owner).getId() >= 0 ? ((FileSourceUser) owner).getId() : factory.idOf("/etc/passwd", owner.getName(), "user");
 			SftpAttributes link = linkOwn();
 			if( link != null ) {
 				return setLinkOwnAttributes(link, (long) uid, null, null, null);
