@@ -39,12 +39,31 @@ public interface SshConnection extends Closeable {
 	}
 
 	/**
+	 * As {@link #openSftp(String)}, after sending input to the command's standard input: the line a
+	 * program such as sudo -S reads (the password and a newline) before it starts the SFTP program.
+	 *
+	 * @param input sent first; the caller clears it afterwards
+	 */
+	default SftpChannel openSftp(String command, byte[] input) throws IOException {
+		throw new IOException("This SSH library can't start SFTP with a command; use the parley library");
+	}
+
+	/**
 	 * Runs a command on the server (needs shell access) and waits for it.
 	 *
 	 * @param timeoutMs how long to wait for the command to finish
 	 * @throws IOException if it can't run or doesn't finish in time
 	 */
 	ExecResult exec(String command, long timeoutMs) throws IOException;
+
+	/**
+	 * As {@link #exec(String, long)}, with input sent to the command's standard input, then end of input.
+	 *
+	 * @param stdin what the command reads; the caller clears it afterwards
+	 */
+	default ExecResult exec(String command, byte[] stdin, long timeoutMs) throws IOException {
+		throw new IOException("This SSH library can't send input to a command; use the parley library");
+	}
 
 	/** Disconnects. Channels opened on it stop working. */
 	@Override

@@ -167,6 +167,13 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 	 */
 	public static final String PROP_ELEVATE = "elevate";
 	/**
+	 * The password sudo asks for on the server, for {@link #PROP_ELEVATE}: the password or a reference to it
+	 * (@keychain:..., @env:..., @prompt:). Empty (the default): the elevated connection first tries sudo
+	 * without one and, if the server wants a password, asks for it (as @prompt: does) up to three times.
+	 * It is sent to sudo -S on the server and kept only in memory, while the elevated connection lasts.
+	 */
+	public static final String PROP_ELEVATE_PASSWORD = "elevatePassword";
+	/**
 	 * What PROP_ELEVATE "true" runs: sudo without a password prompt, then the first sftp-server found where
 	 * OpenSSH puts it (Debian and Ubuntu, Red Hat and Fedora, Arch, the BSDs).
 	 */
@@ -264,6 +271,12 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 	private volatile boolean safeOverwrite;
 	/** The command that starts SFTP with another user's rights, or null: not allowed (see PROP_ELEVATE). */
 	private volatile String elevate;
+	/** As set: the sudo password or a reference to it (see PROP_ELEVATE_PASSWORD). */
+	private String elevatePassword;
+	/** On an elevated factory: what the command's first line of input is (the sudo password and a newline), or null. */
+	private transient byte[] elevatedInput;
+	/** On an elevated factory: the elevate setting it was made from. */
+	private transient String elevatedSource;
 	/** The factory sudo uses, made by elevated(); not serialized. */
 	private transient SftpFileSourceFactory elevatedFactory;
 	/** On an elevated factory: the connection it runs its command over (the one of the factory it was made by). */
@@ -548,6 +561,15 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		}
 	}
 
+	public String getElevatePassword() {
+		return elevatePassword;
+	}
+
+	/** The password sudo asks for, or a reference to it; see {@link #PROP_ELEVATE_PASSWORD}. */
+	public void setElevatePassword(String value) {
+		elevatePassword = value == null || value.isEmpty() ? null : value;
+	}
+
 	/** Whether {@link #elevated()} can be used: the connection setting {@link #PROP_ELEVATE} allows it. */
 	@Override
 	public boolean isElevationAllowed() {
@@ -572,7 +594,7 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		}
 		SharedSession base = session();
 		SftpFileSourceFactory f = elevatedFactory;
-		if( f != null && f.elevatedOver == base && command.equals(f.elevatedCommand) && f.isConnected()) {
+		if( f != null && f.elevatedOver == base && command.equals(f.elevatedSource) && f.isConnected()) {
 			return f;
 		}
 		if( f != null ) {
@@ -583,23 +605,128 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 			throw new IOException("sudo needs an SSH library that can start SFTP with a command, and "+getEffectiveImplementation()
 					+" can't: use the parley library (set "+PROP_IMPLEMENTATION+"=parley)");
 		}
-		f = (SftpFileSourceFactory) createThreadSafeCopy();
+		boolean withPassword = command.contains(SUDO_NO_PASSWORD);
+		if( withPassword && elevatePassword != null ) {
+			// (a password is set: no need to find out that the server wants one)
+			char[] pw = secret(PROP_ELEVATE_PASSWORD, elevatePassword);
+			try {
+				if( sudoAccepts(base, pw)) {
+					return startElevated(base, command, pw);
+				}
+			} finally {
+				Arrays.fill(pw, '\0');
+			}
+			rejectedPassword(elevatePassword);
+			throw new IOException("sudo: the "+PROP_ELEVATE_PASSWORD+" of "+getUser()+"@"+getHost()+" was not accepted");
+		}
+		try {
+			return startElevated(base, command, null);
+		} catch (IOException e) {
+			if( !withPassword || !sudoWantsPassword(base)) {
+				throw e;
+			}
+		}
+		// the server's sudo wants a password: ask, as sudo does, up to three times
+		String ask = "@prompt:Password for sudo on "+getUser()+"@"+getHost();
+		for( int attempt = 0; attempt < 3; attempt++ ) {
+			char[] pw = secret(PROP_ELEVATE_PASSWORD, ask);
+			try {
+				if( sudoAccepts(base, pw)) {
+					return startElevated(base, command, pw);
+				}
+			} finally {
+				Arrays.fill(pw, '\0');
+			}
+			// (dropped, so the next question is asked and not answered from before)
+			rejectedPassword(ask);
+		}
+		throw new IOException("sudo: 3 incorrect password attempts on "+getUser()+"@"+getHost());
+	}
+
+	/** Tells the provider of a password reference that the password it gave was not accepted, so a prompt asks again. */
+	private void rejectedPassword(String value) {
+		Properties p = getConnectProperties();
+		us.bringardner.parley.files.credentials.CredentialRef.parse(value).ifPresent(ref ->
+				us.bringardner.parley.files.credentials.Credentials.rejected(ref,
+						new us.bringardner.parley.files.credentials.CredentialRequest(getTypeId(), PROP_ELEVATE_PASSWORD,
+								p == null ? null : p.getProperty("host"), p == null ? null : p.getProperty("user"))));
+	}
+
+	/**
+	 * Whether the server's sudo takes this password (sudo -S -v, which ends at once if it does not: sudo -S keeps
+	 * reading more tries from the same input, which on the SFTP channel would be the SFTP traffic).
+	 */
+	private static boolean sudoAccepts(SharedSession base, char[] password) throws IOException {
+		java.nio.ByteBuffer bytes = StandardCharsets.UTF_8.encode(java.nio.CharBuffer.wrap(password));
+		byte[] input = new byte[bytes.remaining()+1];
+		bytes.get(input, 0, input.length-1);
+		input[input.length-1] = '\n';
+		try {
+			return base.connection.exec(SUDO_FROM_INPUT+" -v", input, 20000).getExitStatus() == 0;
+		} finally {
+			Arrays.fill(input, (byte) 0);
+		}
+	}
+
+	/** What the elevate command has in place of the password option: sudo -n never asks. */
+	private static final String SUDO_NO_PASSWORD = "sudo -n";
+	/** What sudo reads the password with, from standard input, with no prompt. */
+	private static final String SUDO_FROM_INPUT = "sudo -S -p ''";
+
+	private SftpFileSourceFactory startElevated(SharedSession base, String command, char[] password) throws IOException {
+		String run = command;
+		byte[] input = null;
+		if( password != null ) {
+			run = command.replace(SUDO_NO_PASSWORD, SUDO_FROM_INPUT);
+			java.nio.ByteBuffer bytes = StandardCharsets.UTF_8.encode(java.nio.CharBuffer.wrap(password));
+			input = new byte[bytes.remaining()+1];
+			bytes.get(input, 0, input.length-1);
+			input[input.length-1] = '\n';
+		}
+		SftpFileSourceFactory f = (SftpFileSourceFactory) createThreadSafeCopy();
 		f.elevate = null;
 		f.elevatedOver = base;
-		f.elevatedCommand = command;
-		f.connect();
+		f.elevatedCommand = run;
+		f.elevatedSource = command;
+		f.elevatedInput = input;
+		try {
+			f.connect();
+		} catch (IOException | RuntimeException e) {
+			f.clearElevatedInput();
+			throw e;
+		}
 		elevatedFactory = f;
 		return f;
+	}
+
+	private void clearElevatedInput() {
+		byte[] in = elevatedInput;
+		elevatedInput = null;
+		if( in != null ) {
+			Arrays.fill(in, (byte) 0);
+		}
+	}
+
+	/** Whether the server's sudo says it needs a password (a quick check, after sudo -n failed). */
+	private static boolean sudoWantsPassword(SharedSession base) {
+		try {
+			SshConnection.ExecResult r = base.connection.exec("sudo -n true 2>&1", 15000);
+			return r.getExitStatus() != 0 && (r.getStdout()+r.getStderr()).contains("password is required");
+		} catch (IOException | RuntimeException e) {
+			return false;
+		}
 	}
 
 	/** Runs SFTP on another connection's SSH connection, by a command; closing it leaves that connection open. */
 	private static final class ElevatedConnection implements SshConnection {
 		private final SshConnection base;
 		private final String command;
+		private final byte[] input;
 
-		ElevatedConnection(SshConnection base, String command) {
+		ElevatedConnection(SshConnection base, String command, byte[] input) {
 			this.base = base;
 			this.command = command;
+			this.input = input;
 		}
 
 		@Override
@@ -609,7 +736,7 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 
 		@Override
 		public SftpChannel openSftp() throws IOException {
-			return base.openSftp(command);
+			return input == null ? base.openSftp(command) : base.openSftp(command, input);
 		}
 
 		@Override
@@ -912,7 +1039,7 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		// no connection yet, or ours has died: drop it and get a live one
 		releaseSession(link);
 		SharedSession s = elevatedOver != null
-				? new SharedSession(getSessionKey()+"#elevated", new ElevatedConnection(elevatedOver.connection, elevatedCommand), maxChannels, channelWaitTimeout)
+				? new SharedSession(getSessionKey()+"#elevated", new ElevatedConnection(elevatedOver.connection, elevatedCommand, elevatedInput), maxChannels, channelWaitTimeout)
 				: acquireSession();
 		try {
 			// Check that SFTP works now, not on first use; the channel stays
@@ -1156,6 +1283,9 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 				ConnectionSetting.text(PROP_ELEVATE, "Allow sudo").asAdvanced().withDefault("")
 					.withDescription("true lets fsh's sudo reach files as root (sudo -n sftp-server on the server, which needs"
 							+" passwordless sudo and the parley SSH library); or the command to run; empty: not allowed"),
+				ConnectionSetting.secret(PROP_ELEVATE_PASSWORD, "Sudo password").asAdvanced()
+					.withDescription("For Allow sudo when the server's sudo wants a password: the password or a reference (@keychain:...)."
+							+" Empty: asked for when needed"),
 				ConnectionSetting.hidden(PROP_SESSION_KEY));
 	}
 
@@ -1172,6 +1302,7 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 			}
 		}
 		releaseSession(link);
+		clearElevatedInput();
 	}
 
 	@Override
@@ -1199,9 +1330,12 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		ret.channelWaitTimeout = channelWaitTimeout;
 		ret.safeOverwrite = safeOverwrite;
 		ret.elevate = elevate;
+		ret.elevatePassword = elevatePassword;
 		// (a copy of an elevated factory stays elevated: it must not log in without the rights)
 		ret.elevatedOver = elevatedOver;
 		ret.elevatedCommand = elevatedCommand;
+		ret.elevatedSource = elevatedSource;
+		ret.elevatedInput = elevatedInput;
 
 		return ret;
 	}
@@ -1232,7 +1366,7 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 	 */
 	@Override
 	public boolean isSecretProperty(String name) {
-		return PROP_PASSWORD.equals(name) || PROP_PRIVATE_KEY.equals(name) || PROP_SESSION_KEY.equals(name);
+		return PROP_PASSWORD.equals(name) || PROP_ELEVATE_PASSWORD.equals(name) || PROP_PRIVATE_KEY.equals(name) || PROP_SESSION_KEY.equals(name);
 	}
 
 	@Override
@@ -1255,6 +1389,7 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		ret.setProperty(PROP_MAX_CHANNELS, ""+maxChannels);
 		ret.setProperty(PROP_CHANNEL_WAIT_TIMEOUT, us.bringardner.parley.core.util.Durations.format(Math.max(0, channelWaitTimeout)));
 		ret.setProperty(PROP_SAFE_OVERWRITE, ""+safeOverwrite);
+		ret.setProperty(PROP_ELEVATE_PASSWORD, elevatePassword == null ? "" : elevatePassword);
 		ret.setProperty(PROP_ELEVATE, elevate == null ? "" : elevate.equals(DEFAULT_ELEVATE_COMMAND) ? "true" : elevate);
 		if( chunkSizeExplicit ) {
 			ret.setProperty(PROP_BUFFER_SIZE, ""+chunkSize);
@@ -1370,6 +1505,9 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		String safe = p.getProperty(PROP_SAFE_OVERWRITE);
 		if( safe != null && !safe.trim().isEmpty()) {
 			setSafeOverwrite(Boolean.parseBoolean(safe.trim()));
+		}
+		if( p.getProperty(PROP_ELEVATE_PASSWORD) != null ) {
+			setElevatePassword(p.getProperty(PROP_ELEVATE_PASSWORD));
 		}
 		if( p.getProperty(PROP_ELEVATE) != null ) {
 			setElevate(p.getProperty(PROP_ELEVATE));
