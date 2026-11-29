@@ -1840,6 +1840,34 @@ public class SftpFileSource extends BaseObject implements FileSource {
 		return false;
 	}
 
+	/** {total, free, available} of the server's file system (statvfs@openssh.com), or null if it doesn't say */
+	private long[] space() throws IOException {
+		try {
+			return factory.sftp(c -> c.statVfs(path));
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	/** The size of the server's file system for this path in bytes, if the server offers statvfs@openssh.com; else 0. */
+	@Override
+	public long getTotalSpace() throws IOException {
+		long[] v = space();
+		return v == null ? 0L : v[0];
+	}
+
+	@Override
+	public long getFreeSpace() throws IOException {
+		long[] v = space();
+		return v == null ? 0L : v[1];
+	}
+
+	@Override
+	public long getUsableSpace() throws IOException {
+		long[] v = space();
+		return v == null ? 0L : v[2];
+	}
+
 	@Override
 	public boolean setGroup(GroupPrincipal group) throws IOException {
 		if (group instanceof FileSourceGroup) {

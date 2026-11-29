@@ -162,6 +162,11 @@ class PooledSftpChannel implements SftpChannel {
 	}
 
 	@Override
+	public long[] statVfs(String path) throws IOException {
+		return call(() -> channel.statVfs(path));
+	}
+
+	@Override
 	public boolean canSetLinkAttributes() throws IOException {
 		return call(() -> channel.canSetLinkAttributes());
 	}

@@ -93,6 +93,16 @@ public interface SftpChannel extends Closeable {
 		throw new IOException("lsetstat@openssh.com isn't available with this provider");
 	}
 
+	/**
+	 * The space of the file system a path is on: {total, free, available to the user} in bytes, as OpenSSH's
+	 * {@code statvfs@openssh.com} gives it. The default, and a server that doesn't offer it, answer null.
+	 *
+	 * @since 2.0.0
+	 */
+	default long[] statVfs(String path) throws IOException {
+		return null;
+	}
+
 	/** Sets the size, cutting the file short or extending it with zeros. */
 	void truncate(String path, long size) throws IOException;
 
