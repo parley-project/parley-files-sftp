@@ -15,7 +15,7 @@ public class SftpSecretPropertiesTest {
 	@Test
 	public void secretPropertiesAreExactlyTheseOnes() {
 		SftpFileSourceFactory factory = new SftpFileSourceFactory();
-		List<String> secrets = Arrays.asList(SftpFileSourceFactory.PROP_PASSWORD, SftpFileSourceFactory.PROP_PRIVATE_KEY, SftpFileSourceFactory.PROP_SESSION_KEY);
+		List<String> secrets = Arrays.asList(SftpFileSourceFactory.PROP_PASSWORD, SftpFileSourceFactory.PROP_ELEVATE_PASSWORD, SftpFileSourceFactory.PROP_PRIVATE_KEY, SftpFileSourceFactory.PROP_SESSION_KEY);
 		TreeSet<String> names = new TreeSet<>(Arrays.asList(SftpFileSourceFactory.PROP_PRIVATE_KEY_FILE_NAME, SftpFileSourceFactory.PROP_KNOWN_HOSTS, SftpFileSourceFactory.PROP_USER, SftpFileSourceFactory.PROP_HOST));
 		names.addAll(secrets);
 		names.addAll(factory.getConnectProperties().stringPropertyNames());
