@@ -655,17 +655,31 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 	/**
 	 * Whether the server's sudo takes this password (sudo -S -v, which ends at once if it does not: sudo -S keeps
 	 * reading more tries from the same input, which on the SFTP channel would be the SFTP traffic).
+	 *
+	 * @return true if it does, false if it says the password is wrong
+	 * @throws IOException with what sudo says, if it fails for another reason (not in sudoers, needs a tty, ...)
 	 */
 	private static boolean sudoAccepts(SharedSession base, char[] password) throws IOException {
 		java.nio.ByteBuffer bytes = StandardCharsets.UTF_8.encode(java.nio.CharBuffer.wrap(password));
 		byte[] input = new byte[bytes.remaining()+1];
 		bytes.get(input, 0, input.length-1);
 		input[input.length-1] = '\n';
+		SshConnection.ExecResult r;
 		try {
-			return base.connection.exec(SUDO_FROM_INPUT+" -v", input, 20000).getExitStatus() == 0;
+			r = base.connection.exec(SUDO_FROM_INPUT+" -v", input, 20000);
 		} finally {
 			Arrays.fill(input, (byte) 0);
 		}
+		if( r.getExitStatus() == 0 ) {
+			return true;
+		}
+		String said = (r.getStderr()+"\n"+r.getStdout()).trim();
+		String low = said.toLowerCase(java.util.Locale.ROOT);
+		if( said.isEmpty() || low.contains("incorrect password") || low.contains("sorry, try again") ) {
+			return false;
+		}
+		// (not a wrong password: say what the server said, so it is not mistaken for one)
+		throw new IOException("sudo on the server: "+(said.length() > 300 ? said.substring(0, 300) : said).replace('\n', ' '));
 	}
 
 	/** What the elevate command has in place of the password option: sudo -n never asks. */
