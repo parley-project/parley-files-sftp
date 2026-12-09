@@ -135,6 +135,9 @@ public final class SshProviders {
 
 	/** The known_hosts file used for host key checking: the setting, else ~/.ssh/known_hosts. */
 	public static String knownHostsFile(SshSettings s) {
+		if( s.getKnownHostsSource() != null ) {
+			return s.getKnownHostsSource().getAbsolutePath();
+		}
 		return s.getKnownHosts() != null && !s.getKnownHosts().isEmpty()
 				? s.getKnownHosts()
 				: System.getProperty("user.home")+"/.ssh/known_hosts";

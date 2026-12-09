@@ -8,6 +8,9 @@ package us.bringardner.parley.files.sftp.spi;
  */
 public final class SshSettings {
 
+	private us.bringardner.parley.files.FileSource privateKeySource;
+	private us.bringardner.parley.files.FileSource knownHostsSource;
+
 	private String host;
 	private int port = 22;
 	private String user;
@@ -101,6 +104,32 @@ public final class SshSettings {
 
 	public SshSettings setKnownHosts(String knownHosts) {
 		this.knownHosts = knownHosts;
+		return this;
+	}
+
+	/**
+	 * @return the private key file as a FileSource of any file system, or null. When set it is used instead of
+	 *         {@link #getPrivateKeyFile()} (a path on the local file system).
+	 */
+	public us.bringardner.parley.files.FileSource getPrivateKeySource() {
+		return privateKeySource;
+	}
+
+	public SshSettings setPrivateKeySource(us.bringardner.parley.files.FileSource privateKeySource) {
+		this.privateKeySource = privateKeySource;
+		return this;
+	}
+
+	/**
+	 * @return the known_hosts file as a FileSource of any file system, or null. When set it is used instead of
+	 *         {@link #getKnownHosts()} (a path on the local file system).
+	 */
+	public us.bringardner.parley.files.FileSource getKnownHostsSource() {
+		return knownHostsSource;
+	}
+
+	public SshSettings setKnownHostsSource(us.bringardner.parley.files.FileSource knownHostsSource) {
+		this.knownHostsSource = knownHostsSource;
 		return this;
 	}
 

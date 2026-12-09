@@ -259,6 +259,9 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 	private boolean useAgent;
 	private int port = DEFAULT_PORT;
 	private String knownHosts;
+	/** the key file and known_hosts as FileSources (a connection setting that is a FileSource, not a text); not saved */
+	private us.bringardner.parley.files.FileSource privateKeySource;
+	private us.bringardner.parley.files.FileSource knownHostsSource;
 	private String strictHostKeyChecking = DEFAULT_STRICT_HOST_KEY_CHECKING;
 	private int connectTimeout = DEFAULT_CONNECT_TIMEOUT;
 	private int serverAliveInterval = DEFAULT_SERVER_ALIVE_INTERVAL;
@@ -1032,7 +1035,7 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 	private String credentialHash() {
 		try {
 			MessageDigest md = MessageDigest.getInstance("SHA-256");
-			for(String part : new String[] {password, privateKeyFileName, knownHosts, strictHostKeyChecking, getEffectiveImplementation(), useAgent ? AUTH_AGENT : ""}) {
+			for(String part : new String[] {password, privateKeyFileName, String.valueOf(privateKeySource), knownHosts, String.valueOf(knownHostsSource), strictHostKeyChecking, getEffectiveImplementation(), useAgent ? AUTH_AGENT : ""}) {
 				md.update((part == null ? "\0" : part).getBytes(StandardCharsets.UTF_8));
 				md.update((byte)0);
 			}
@@ -1170,6 +1173,12 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 	 * caller zeroes after the login.
 	 */
 	private SshSettings settings() throws IOException {
+		if( (privateKeySource != null || knownHostsSource != null)
+				&& !SshProviders.PARLEY.equals(SshProviders.get(getEffectiveImplementation()).getName()) ) {
+			// (a library that takes only a path would quietly use another file: ~/.ssh/known_hosts, say)
+			throw new IOException("A key file or known_hosts that is a FileSource needs implementation="+SshProviders.PARLEY
+					+" (the "+getEffectiveImplementation()+" library reads only paths of the local disk)");
+		}
 		SshSettings s = new SshSettings();
 		s.setHost(getHost());
 		s.setPort(getPort());
@@ -1187,6 +1196,8 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		}
 		s.setPrivateKeyFile(privateKeyFileName);
 		s.setKnownHosts(knownHosts);
+		s.setPrivateKeySource(privateKeySource);
+		s.setKnownHostsSource(knownHostsSource);
 		s.setStrictHostKeyChecking("yes".equals(strictHostKeyChecking));
 		s.setConnectTimeoutMs(connectTimeout);
 		s.setServerAliveIntervalMs(serverAliveInterval);
@@ -1333,6 +1344,8 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		ret.useAgent = useAgent;
 		ret.sessionKey = sessionKey;
 		ret.knownHosts = knownHosts;
+		ret.privateKeySource = privateKeySource;
+		ret.knownHostsSource = knownHostsSource;
 		ret.strictHostKeyChecking = strictHostKeyChecking;
 		ret.connectTimeout = connectTimeout;
 		ret.serverAliveInterval = serverAliveInterval;
@@ -1482,7 +1495,11 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 		// two used to be cleared whenever they were missing, so changing any
 		// one setting forgot the key.)
 		if( p.containsKey(PROP_PRIVATE_KEY_FILE_NAME)) {
-			String file = p.getProperty(PROP_PRIVATE_KEY_FILE_NAME);
+			// (a value that is a FileSource, not a text, names a file of any file system)
+			Object value = p.get(PROP_PRIVATE_KEY_FILE_NAME);
+			privateKeySource = value instanceof us.bringardner.parley.files.FileSource ? (us.bringardner.parley.files.FileSource) value : null;
+			String file = privateKeySource != null ? privateKeySource.getAbsolutePath() : p.getProperty(PROP_PRIVATE_KEY_FILE_NAME);
+			// (the name of a FileSource is its path in its own file system, so a saved connection keeps it)
 			privateKeyFileName = file == null || file.isEmpty() ? null : file;
 		}
 		if( p.containsKey(PROP_PRIVATE_KEY)) {
@@ -1498,8 +1515,16 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 			String key = p.getProperty(PROP_SESSION_KEY);
 			sessionKey = key == null || key.isEmpty() ? null : key;
 		}
-		String kh = p.getProperty(PROP_KNOWN_HOSTS, knownHosts);
-		knownHosts = kh == null || kh.isEmpty() ? null : kh;
+		if( p.get(PROP_KNOWN_HOSTS) instanceof us.bringardner.parley.files.FileSource ) {
+			knownHostsSource = (us.bringardner.parley.files.FileSource) p.get(PROP_KNOWN_HOSTS);
+			knownHosts = knownHostsSource.getAbsolutePath();
+		} else {
+			if( p.containsKey(PROP_KNOWN_HOSTS) ) {
+				knownHostsSource = null;
+			}
+			String kh = p.getProperty(PROP_KNOWN_HOSTS, knownHosts);
+			knownHosts = kh == null || kh.isEmpty() ? null : kh;
+		}
 		setStrictHostKeyChecking(p.getProperty(PROP_STRICT_HOST_KEY_CHECKING, strictHostKeyChecking));
 		connectTimeout = us.bringardner.parley.core.util.Durations.toIntMillis(duration(p, PROP_CONNECT_TIMEOUT, connectTimeout));
 		serverAliveInterval = us.bringardner.parley.core.util.Durations.toIntMillis(duration(p, PROP_SERVER_ALIVE_INTERVAL, serverAliveInterval));
