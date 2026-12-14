@@ -1173,7 +1173,13 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 	 * caller zeroes after the login.
 	 */
 	private SshSettings settings() throws IOException {
-		if( (privateKeySource != null || knownHostsSource != null)
+		// a key file setting that is a filesource: URL (picked in a connection dialog on another file system)
+		us.bringardner.parley.files.FileSource keySource = privateKeySource;
+		boolean keyIsUrl = keySource == null && FileSourceFactory.isUrl(privateKeyFileName);
+		if( keyIsUrl ) {
+			keySource = FileSourceFactory.getDefaultFactory().resolve(privateKeyFileName);
+		}
+		if( (keySource != null || knownHostsSource != null)
 				&& !SshProviders.PARLEY.equals(SshProviders.get(getEffectiveImplementation()).getName()) ) {
 			// (a library that takes only a path would quietly use another file: ~/.ssh/known_hosts, say)
 			throw new IOException("A key file or known_hosts that is a FileSource needs implementation="+SshProviders.PARLEY
@@ -1194,9 +1200,9 @@ public class SftpFileSourceFactory extends FileSourceFactory implements Elevatab
 			}
 			s.setPrivateKey(resolvePrivateKey());
 		}
-		s.setPrivateKeyFile(privateKeyFileName);
+		s.setPrivateKeyFile(keyIsUrl ? null : privateKeyFileName);
 		s.setKnownHosts(knownHosts);
-		s.setPrivateKeySource(privateKeySource);
+		s.setPrivateKeySource(keySource);
 		s.setKnownHostsSource(knownHostsSource);
 		s.setStrictHostKeyChecking("yes".equals(strictHostKeyChecking));
 		s.setConnectTimeoutMs(connectTimeout);
